@@ -1,6 +1,7 @@
 name: Publish to GitHub Packages
 jobs:
   build-and-publish:
+    if: '!contains(github.event.head_commit.message, ''[skip ci]'')'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -22,27 +23,65 @@ jobs:
     - name: Determine version bump
       id: version-bump
       run: "# Get the commit messages for the current push\ncommits=$(git log --format=%B --merges -n 1)\n\n# Determine version type based on keywords\nif echo \"$commits\" | grep -iq \"BREAKING CHANGE\"; then\n  echo \"major\" > version_type\nelif echo \"$commits\" | grep -iq \"feat\"; then\n  echo \"minor\" > version_type\nelse\n  echo \"patch\" > version_type\nfi\necho \"Version bump determined: $(cat version_type)\"\n"
+    - name: Configure Git
+      run: 'git config --global user.name "github-actions[bot]"
+
+        git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+        '
     - name: Bump version
       id: bump-version
       run: 'version_type=$(cat version_type)
 
+        # Use `npm version` to bump, but avoid creating a git tag
+
         npm version $version_type --no-git-tag-version
 
-        git add package.json package-lock.json
 
-        git commit -m "ci: bump version to $(node -p -e "require(''./package.json'').version") [skip ci]"
+        # Extract the version without the `v` prefix
 
-        echo "::set-output name=version::$(node -p -e "require(''./package.json'').version")"
+        version=$(node -p -e "require(''./package.json'').version")
+
+
+        # Remove the `v` prefix, if it exists
+
+        version_without_v="${version#v}"
+
+
+        # Commit and push changes
+
+        git add package.json
+
+        git commit -m "ci: bump version to $version_without_v [skip ci]"
+
+
+        # Save the version without `v` as an environment variable
+
+        echo "VERSION=$version_without_v" >> $GITHUB_ENV
 
         '
-    - name: Create tag
-      run: 'version=$(node -p -e "require(''./package.json'').version")
-
-        git tag -a "v$version" -m "Release v$version"
-
-        git push origin "v$version"
+    - name: Push updated files
+      run: 'git push origin main
 
         '
+    - name: Create and push tag
+      run: 'git tag -a "$VERSION" -m "Release $VERSION"
+
+        git push origin "$VERSION"
+
+        '
+    - name: Create GitHub release
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: ${{ env.VERSION }}
+        name: ${{ env.VERSION }}
+        body: '## Changes in this release:
+
+          ${{ github.event.head_commit.message }}
+
+          '
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     - name: Publish to GitHub Packages
       run: npm publish
       env:
